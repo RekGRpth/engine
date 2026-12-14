@@ -132,7 +132,7 @@ jobs:
             - uses: actions/checkout@v4
               with:
                   submodules: true
-            - uses: actions/cache@v4
+            - uses: actions/cache@v6
               id: sde-cache
               with:
                   path: ~/sde
