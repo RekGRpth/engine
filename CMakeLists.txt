@@ -86,6 +86,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$"
    AND CMAKE_SIZEOF_VOID_P EQUAL 8)
   include(arch/x86_64/x86_64.cmake)
 endif()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$"
+   AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  include(arch/aarch64/aarch64.cmake)
+endif()
 
 # the architecture-specific files include the generic headers
 set_property(SOURCE ${GOST_ARCH_CPUCAP_FILES} ${GOST_ARCH_89_FILES}
@@ -142,7 +146,6 @@ endif()
 if (ASAN)
   message(STATUS "address sanitizer enabled")
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=address -g3 -fno-omit-frame-pointer")
-  set(SKIP_PERL_TESTS 1)
 endif()
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
