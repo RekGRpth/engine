@@ -8,6 +8,7 @@ set(GOST_TEST_LAUNCHER "" CACHE STRING "Command list that runs the test programs
 set(TEST_ENVIRONMENT_COMMON
         TLS13_PATCHED_OPENSSL=${TLS13_PATCHED_OPENSSL}
         TLS12_PATCHED_OPENSSL=${TLS12_PATCHED_OPENSSL}
+        CMS_PATCHED_OPENSSL=${CMS_PATCHED_OPENSSL}
         CMAKE_CURRENT_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
         PERL5LIB=${CMAKE_CURRENT_SOURCE_DIR}/test
         OPENSSL_PROGRAM=${OPENSSL_PROGRAM}
@@ -120,11 +121,15 @@ add_integration_test(NAME test_tlstree ${WITH_ENGINE} ${WITH_PROVIDER})
 find_package(Threads REQUIRED)
 add_integration_test(NAME test_threads ${WITH_ENGINE} ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto Threads::Threads)
+add_integration_test(NAME test_kexp15 ${WITH_ENGINE} ${WITH_PROVIDER})
 add_integration_test(NAME test_tls12additional ${WITH_ENGINE} ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto gost_core gost_core_additional_for_unittests)
 add_integration_test(NAME test_bad_input ${WITH_ENGINE} ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto gost_core gost_core_additional_for_unittests)
 add_integration_test(NAME test_pkcs12_rfc9337 ${WITH_ENGINE} ${WITH_PROVIDER})
+add_integration_test(NAME test_mac_paramset ${WITH_PROVIDER})
+add_integration_test(NAME test_kdf ${WITH_PROVIDER})
+add_integration_test(NAME test_sign_message ${WITH_PROVIDER})
 add_integration_test(NAME test_raw_sign_prehash ${WITH_PROVIDER}
                      LINK_LIBS OpenSSL::Crypto)
 add_integration_test(NAME test_key_transport ${WITH_PROVIDER})
@@ -219,6 +224,38 @@ add_integration_test(NAME test_tls13_records ${WITH_ENGINE} ${WITH_PROVIDER})
 # libssl has the GOST cipher suites of TLS 1.3 only with the patch
 if(TLS13_PATCHED_OPENSSL)
   add_integration_test(NAME test_tls13handshake ${WITH_PROVIDER} LINK_LIBS OpenSSL::Crypto OpenSSL::SSL)
+endif()
+
+# Under ASAN, enumerate everything the loaded gost provider/engine exposes
+# through `openssl list`; malformed OSSL_DISPATCH tables (e.g. missing
+# terminator entry) show up as global-buffer-overflow in these walks.
+if(ASAN AND OPENSSL_PROGRAM)
+    execute_process(COMMAND ${OPENSSL_PROGRAM} list -help
+        OUTPUT_VARIABLE _list_help ERROR_VARIABLE _list_help_err)
+    set(_list_help "${_list_help}\n${_list_help_err}")
+    set(_asan_list_options
+        digest-algorithms cipher-algorithms mac-algorithms kdf-algorithms
+        random-generators encoders decoders key-managers
+        key-exchange-algorithms kem-algorithms signature-algorithms
+        asymcipher-algorithms store-loaders public-key-algorithms
+        public-key-methods providers)
+    foreach(_opt ${_asan_list_options})
+        if(NOT _list_help MATCHES "-${_opt}[ \t\r\n]")
+            continue()
+        endif()
+        if(GOST_BUILD_PROVIDER)
+            add_test(NAME asan_list_${_opt}-with-provider
+                     COMMAND ${OPENSSL_PROGRAM} list -${_opt})
+            set_tests_properties(asan_list_${_opt}-with-provider
+                PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT_PROVIDER}")
+        endif()
+        if(GOST_BUILD_ENGINE)
+            add_test(NAME asan_list_${_opt}-with-engine
+                     COMMAND ${OPENSSL_PROGRAM} list -${_opt})
+            set_tests_properties(asan_list_${_opt}-with-engine
+                PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT_ENGINE}")
+        endif()
+    endforeach()
 endif()
 
 add_unit_test(NAME test_curves)
