@@ -338,11 +338,28 @@ subtest 'HMAC and PRF' => sub {
 
 # The KDFs of RFC 7836 4.4 and 4.5 as KDFs of the provider (openssl kdf)
 subtest 'KDF' => sub {
-    skip_all("the engine has no KDFs") if $target ne 'provider';
-    plan(6);
     my $key = '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f';
     my $label = '26bdb878';
     my $seed = 'af21434145656378';
+    my $b9 = 'a1aa5f7de402d7b3d323f2991c8d4534013137010a83754fd0af6d7cd4922ed9';
+    my $b10 = '22b6837845c6bef65ea71672b2658310' . '86d3c76aebe6dae91cad51d83f79d16b' .
+              '074c9330599d7f8d712fca54392f4ddd' . 'e93751206b3584c8f43f9e6dc51531f9';
+
+    # The engine has no KDFs: the examples from their definition, made of
+    # HMAC_GOSTR3411_2012_256 (RFC 7836 4.4, 4.5)
+    if ($target eq 'engine') {
+        plan(2);
+        my $hmac = sub {
+            my ($i, $l) = @_;
+            write_file("$tmp.dat", pack("H*", $i . $label . '00' . $seed . $l));
+            return unpack("H*", run(hmac_cmd('md_gost12_256', $key)));
+        };
+        is($hmac->('01', '0100'), $b9, "RFC 7836 B.9: KDF_GOSTR3411_2012_256 of HMAC");
+        is($hmac->('01', '0200') . $hmac->('02', '0200'), $b10,
+           "RFC 7836 B.10: KDF_TREE_GOSTR3411_2012_256 of HMAC, R = 1, L = 512");
+        return;
+    }
+    plan(6);
     my $kdf = sub {
         my ($alg, $len, @opts) = @_;
         my $out = run("$openssl_bin kdf -binary -keylen $len -kdfopt hexkey:$key"
@@ -351,12 +368,9 @@ subtest 'KDF' => sub {
         return unpack("H*", $out);
     };
 
-    is($kdf->('KDF_GOSTR3411_2012_256', 32),
-       'a1aa5f7de402d7b3d323f2991c8d4534013137010a83754fd0af6d7cd4922ed9',
+    is($kdf->('KDF_GOSTR3411_2012_256', 32), $b9,
        "RFC 7836 B.9: KDF_GOSTR3411_2012_256");
-    is($kdf->('KDF_TREE_GOSTR3411_2012_256', 64),
-       '22b6837845c6bef65ea71672b2658310' . '86d3c76aebe6dae91cad51d83f79d16b' .
-       '074c9330599d7f8d712fca54392f4ddd' . 'e93751206b3584c8f43f9e6dc51531f9',
+    is($kdf->('KDF_TREE_GOSTR3411_2012_256', 64), $b10,
        "RFC 7836 B.10: KDF_TREE_GOSTR3411_2012_256, R = 1, L = 512");
     is($kdf->('KDF_TREE_GOSTR3411_2012_256', 32),
        $kdf->('KDF_GOSTR3411_2012_256', 32), "KDF_TREE with R = 1, L = 256 is KDF_GOSTR3411_2012_256");
@@ -1316,13 +1330,10 @@ BW1mRvO4BwjNwucDTehfaNESLcMqO5htQP+RBiKgbBIm2ew6fTpS4KN8KCxHYCpD
 
         foreach my $side (@{$test->{ecdhe}}) {
             my ($who, $prv, $pub) = @$side;
-            SKIP: {
-                skip "Engine derives with VKO and KEG only", 1 if $target eq 'engine';
-                write_file("$tmp.prv", $prv);
-                write_file("$tmp.pub", $pub);
-                is_output("$openssl_bin pkeyutl -derive -inkey $tmp.prv -peerkey $tmp.pub",
-                    $value{ECDHE}, "$name: ECDHE, $who");
-            }
+            write_file("$tmp.prv", $prv);
+            write_file("$tmp.pub", $pub);
+            is_output("$openssl_bin pkeyutl -derive -inkey $tmp.prv -peerkey $tmp.pub",
+                $value{ECDHE}, "$name: ECDHE, $who");
         }
 
         # HASH() stands for the message_hash of RFC 8446 4.4.1
@@ -1472,7 +1483,7 @@ subtest 'CMS' => sub {
 subtest 'CMS with GOST 28147-89' => sub {
     skip_all("CMS of OpenSSL cannot decrypt with the keys and ciphers of a provider")
         if $target eq 'provider' && Utils::provider_cms_level($openssl_bin) < 2;
-    plan(2);
+    plan(3);
     write_file("$tmp.crt", $rfc4491_cert);
     write_file("$tmp.prv", "-----BEGIN PRIVATE KEY-----\n" .
 'MEUCAQAwHAYGKoUDAgITMBIGByqFAwICJAAGByqFAwICHgEEIgIgCyk74FDQCCva
@@ -1493,10 +1504,14 @@ BgYqhQMCAhUwEwQIvBCLHwv/NCkGByqFAwICHwGADKqOch3uT7Mu4w+hNw==
 '));
     is(run($cmd), "sample text\n", "RFC 4490 9.3: key transport");
 
-    # TODO: the key is wrapped with id-Gost28147-89-None-KeyWrap, which
-    # gost_cms_set_kari_shared_info() does not have: only magma-kexp15 and
-    # kuznyechik-kexp15. Not run(): this command fails now
-    write_file("$tmp.dat", decode_base64(
+    # Key agreement (id-GostR3410-2001-CryptoPro-ESDH), the key wrapped with
+    # id-Gost28147-89-None-KeyWrap. Then the same message with the key wrapped
+    # again with id-Gost28147-89-CryptoPro-KeyWrap and the OID of this wrap:
+    # not in the RFC, made with the KEK and the CEK of test_keywrap_cipher.c
+    SKIP: {
+        skip("OpenSSL has no CMS key agreement with the keys of a provider", 2)
+            if $target eq 'provider';
+        write_file("$tmp.dat", decode_base64(
 'MIIBpAYJKoZIhvcNAQcDoIIBlTCCAZECAQIxggFQoYIBTAIBA6BloWMwHAYGKoUD
 AgITMBIGByqFAwICJAAGByqFAwICHgEDQwAEQLNVOfRngZcrpcTZhB8n+4HtCDLm
 mtTyAHi4/4Nk6tIdsHg8ff4DwfQG5DvMFrnF9vYZNxwXuKCqx9GhlLOlNiChCgQI
@@ -1507,10 +1522,21 @@ MjAwMUBleGFtcGxlLmNvbQIQK/XGHsIRvRfH3NRiZrQuIQQqMCgEIBajHOfOTukN
 8ex0aQRoHsefOu24Ox8dSn75pdnLGdXoBAST/YZ+MDgGCSqGSIb3DQEHATAdBgYq
 hQMCAhUwEwQItzXhegc1oh0GByqFAwICHwGADDmxivS/qeJlJbZVyQ==
 '));
-    my $null = File::Spec->devnull();
-    todo 'no GOST 28147-89 key wrap in the key agreement of CMS' => sub {
-        is(`$cmd 2>$null`, "sample text\n", "RFC 4490 9.2: key agreement");
-    };
+        is(run($cmd), "sample text\n", "RFC 4490 9.2: key agreement");
+
+        write_file("$tmp.dat", decode_base64(
+'MIIBpAYJKoZIhvcNAQcDoIIBlTCCAZECAQIxggFQoYIBTAIBA6BloWMwHAYGKoUDAgITMBIGByqF
+AwICJAAGByqFAwICHgEDQwAEQLNVOfRngZcrpcTZhB8n+4HtCDLmmtTyAHi4/4Nk6tIdsHg8ff4D
+wfQG5DvMFrnF9vYZNxwXuKCqx9GhlLOlNiChCgQIL/D20YZLMoowHgYGKoUDAgJgMBQGByqFAwIC
+DQEwCQYHKoUDAgIfATCBszCBsDCBgTBtMR8wHQYDVQQDDBZHb3N0UjM0MTAtMjAwMSBleGFtcGxl
+MRIwEAYDVQQKDAlDcnlwdG9Qcm8xCzAJBgNVBAYTAlJVMSkwJwYJKoZIhvcNAQkBFhpHb3N0UjM0
+MTAtMjAwMUBleGFtcGxlLmNvbQIQK/XGHsIRvRfH3NRiZrQuIQQqMCgEIAMG9wApPY6nLqNbFXYm
+7desVuyWLwW4C00/ZAn0sXHPBARfY9tJMDgGCSqGSIb3DQEHATAdBgYqhQMCAhUwEwQItzXhegc1
+oh0GByqFAwICHwGADDmxivS/qeJlJbZVyQ==
+'));
+        is(run($cmd), "sample text\n",
+           "RFC 4490 9.2 with id-Gost28147-89-CryptoPro-KeyWrap");
+    }
 };
 
 # 12. PKCS#12: RFC 9548 A.2 and A.3
